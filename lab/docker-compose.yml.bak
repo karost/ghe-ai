@@ -1,0 +1,64 @@
+# Separate project: does not touch the cx33-y520 stack.
+name: ghe-lab
+
+networks:
+  sandbox:
+    internal: true            # no internet, no access to your other containers
+    ipam:
+      config:
+        - subnet: 172.31.250.0/24
+          gateway: 172.31.250.1
+  graph:
+
+volumes:
+  neo4j-data:
+
+services:
+  # Forwards only llama-server into the sandbox.
+  llm-proxy:
+    image: alpine/socat:latest
+    network_mode: host
+    restart: unless-stopped
+    command: TCP-LISTEN:8081,bind=172.31.250.1,fork,reuseaddr TCP:127.0.0.1:8080
+
+  # Throwaway container that runs the test scripts and model-written code.
+  runner:
+    image: python:3.12-slim
+    command: sleep infinity
+    init: true
+    depends_on: [llm-proxy]
+    networks: [sandbox]
+    working_dir: /lab
+    volumes:
+      - ./lab:/lab:ro
+    user: "65534:65534"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: 1.0
+    environment:
+      - PYTHONDONTWRITEBYTECODE=1
+      - PYTHONUNBUFFERED=1
+
+  # Optional: only needed to try schema.cypher.
+  neo4j:
+    image: neo4j:5-community
+    profiles: ["graph"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:7474:7474"
+      - "127.0.0.1:7687:7687"
+    environment:
+      - NEO4J_AUTH=neo4j/${NEO4J_PASSWORD:-change-me-please}
+      - NEO4J_server_memory_heap_initial__size=512m
+      - NEO4J_server_memory_heap_max__size=512m
+      - NEO4J_server_memory_pagecache_size=256m
+    volumes:
+      - neo4j-data:/data
+    networks: [graph]
+    mem_limit: 1500m
